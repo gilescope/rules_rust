@@ -587,10 +587,14 @@ impl Renderer {
                 .build_script_attrs
                 .as_ref()
                 .and_then(|a| a.use_default_shell_env),
-            compile_data: make_data_from_filegroup(
+            compile_data: make_data_with_exclude(
                 platforms,
-                ":_compile_data",
-                &krate.common_attrs.compile_data_glob,
+                attrs
+                    .map(|attrs| attrs.compile_data_glob.clone())
+                    .unwrap_or_default(),
+                attrs
+                    .map(|attrs| attrs.compile_data_glob_excludes.clone())
+                    .unwrap_or_default(),
                 attrs
                     .map(|attrs| attrs.compile_data.clone())
                     .unwrap_or_default(),
@@ -604,10 +608,12 @@ impl Renderer {
             crate_features: SelectSet::new(krate.common_attrs.crate_features.clone(), platforms),
             crate_name: utils::sanitize_module_name(&target.crate_name),
             crate_root: target.crate_root.clone(),
-            data: make_data_from_filegroup(
+            data: make_data_with_exclude(
                 platforms,
-                ":_data",
-                &krate.common_attrs.data_glob,
+                attrs
+                    .map(|attrs| attrs.data_glob.clone())
+                    .unwrap_or_default(),
+                Default::default(),
                 attrs.map(|attrs| attrs.data.clone()).unwrap_or_default(),
             ),
             deps: SelectSet::new(
@@ -1020,6 +1026,35 @@ fn render_build_file_template(template: &str, name: &str, version: &str) -> Resu
             .replace("{name}", name)
             .replace("{version}", version),
     )
+}
+
+fn make_data_with_exclude(
+    platforms: &Platforms,
+    include: BTreeSet<String>,
+    exclude: BTreeSet<String>,
+    select: Select<BTreeSet<Label>>,
+) -> Data {
+    const COMMON_GLOB_EXCLUDES: &[&str] = &[
+        "**/* *",
+        "BUILD.bazel",
+        "BUILD",
+        "WORKSPACE.bazel",
+        "WORKSPACE",
+        ".tmp_git_root/**/*",
+    ];
+
+    Data {
+        glob: Glob {
+            allow_empty: true,
+            include,
+            exclude: COMMON_GLOB_EXCLUDES
+                .iter()
+                .map(|&glob| glob.to_owned())
+                .chain(exclude)
+                .collect(),
+        },
+        select: SelectSet::new(select, platforms),
+    }
 }
 
 /// Build a Glob for a filegroup, applying common excludes.
