@@ -473,6 +473,32 @@ impl Renderer {
             }));
         }
 
+        // Emit filegroups for compile_data and data to collapse hundreds of
+        // individual file targets into a single configured target each.
+        // Without this, every file in the extracted crate directory becomes a
+        // separate Bazel target (~800 per crate), inflating the analysis graph.
+        let compile_data_glob = make_data_glob(
+            &krate.common_attrs.compile_data_glob,
+            &krate.common_attrs.compile_data_glob_excludes,
+        );
+        if !compile_data_glob.has_any_include() {
+            starlark.push(Starlark::Filegroup(Filegroup {
+                name: "_compile_data".to_owned(),
+                srcs: compile_data_glob,
+            }));
+        }
+
+        let data_glob = make_data_glob(
+            &krate.common_attrs.data_glob,
+            &Default::default(),
+        );
+        if !data_glob.has_any_include() {
+            starlark.push(Starlark::Filegroup(Filegroup {
+                name: "_data".to_owned(),
+                srcs: data_glob,
+            }));
+        }
+
         for rule in &krate.targets {
             if let Some(override_target) = krate.override_targets.get(rule.override_target_key()) {
                 starlark.push(Starlark::Alias(Alias {
@@ -561,14 +587,10 @@ impl Renderer {
                 .build_script_attrs
                 .as_ref()
                 .and_then(|a| a.use_default_shell_env),
-            compile_data: make_data_with_exclude(
+            compile_data: make_data_from_filegroup(
                 platforms,
-                attrs
-                    .map(|attrs| attrs.compile_data_glob.clone())
-                    .unwrap_or_default(),
-                attrs
-                    .map(|attrs| attrs.compile_data_glob_excludes.clone())
-                    .unwrap_or_default(),
+                ":_compile_data",
+                &krate.common_attrs.compile_data_glob,
                 attrs
                     .map(|attrs| attrs.compile_data.clone())
                     .unwrap_or_default(),
@@ -582,12 +604,10 @@ impl Renderer {
             crate_features: SelectSet::new(krate.common_attrs.crate_features.clone(), platforms),
             crate_name: utils::sanitize_module_name(&target.crate_name),
             crate_root: target.crate_root.clone(),
-            data: make_data(
+            data: make_data_from_filegroup(
                 platforms,
-                attrs
-                    .map(|attrs| attrs.data_glob.clone())
-                    .unwrap_or_default(),
-                Default::default(),
+                ":_data",
+                &krate.common_attrs.data_glob,
                 attrs.map(|attrs| attrs.data.clone()).unwrap_or_default(),
             ),
             deps: SelectSet::new(
@@ -769,18 +789,18 @@ impl Renderer {
         target: &TargetAttributes,
     ) -> Result<CommonAttrs> {
         Ok(CommonAttrs {
-            compile_data: make_data(
+            compile_data: make_data_from_filegroup(
                 platforms,
-                krate.common_attrs.compile_data_glob.clone(),
-                krate.common_attrs.compile_data_glob_excludes.clone(),
+                ":_compile_data",
+                &krate.common_attrs.compile_data_glob,
                 krate.common_attrs.compile_data.clone(),
             ),
             crate_features: SelectSet::new(krate.common_attrs.crate_features.clone(), platforms),
             crate_root: target.crate_root.clone(),
-            data: make_data(
+            data: make_data_from_filegroup(
                 platforms,
-                krate.common_attrs.data_glob.clone(),
-                Default::default(),
+                ":_data",
+                &krate.common_attrs.data_glob,
                 krate.common_attrs.data.clone(),
             ),
             edition: krate.common_attrs.edition.clone(),
@@ -1002,12 +1022,11 @@ fn render_build_file_template(template: &str, name: &str, version: &str) -> Resu
     )
 }
 
-fn make_data_with_exclude(
-    platforms: &Platforms,
-    include: BTreeSet<String>,
-    exclude: BTreeSet<String>,
-    select: Select<BTreeSet<Label>>,
-) -> Data {
+/// Build a Glob for a filegroup, applying common excludes.
+fn make_data_glob(
+    include: &BTreeSet<String>,
+    exclude: &BTreeSet<String>,
+) -> Glob {
     const COMMON_GLOB_EXCLUDES: &[&str] = &[
         "**/* *",
         "BUILD.bazel",
@@ -1017,27 +1036,35 @@ fn make_data_with_exclude(
         ".tmp_git_root/**/*",
     ];
 
-    Data {
-        glob: Glob {
-            allow_empty: true,
-            include,
-            exclude: COMMON_GLOB_EXCLUDES
-                .iter()
-                .map(|&glob| glob.to_owned())
-                .chain(exclude)
-                .collect(),
-        },
-        select: SelectSet::new(select, platforms),
+    Glob {
+        allow_empty: true,
+        include: include.clone(),
+        exclude: COMMON_GLOB_EXCLUDES
+            .iter()
+            .map(|&glob| glob.to_owned())
+            .chain(exclude.iter().cloned())
+            .collect(),
     }
 }
 
-fn make_data(
+/// Build a Data that references a filegroup label instead of inlining a glob.
+fn make_data_from_filegroup(
     platforms: &Platforms,
-    glob: BTreeSet<String>,
-    excludes: BTreeSet<String>,
+    filegroup_name: &str,
+    glob_include: &BTreeSet<String>,
     select: Select<BTreeSet<Label>>,
 ) -> Data {
-    make_data_with_exclude(platforms, glob, excludes, select)
+    let mut labels = select;
+    // Only add the filegroup reference if the glob has includes
+    // (i.e., the filegroup was actually emitted).
+    if !glob_include.is_empty() {
+        let label = Label::from_str(filegroup_name).unwrap();
+        labels.insert(label, None);
+    }
+    Data {
+        glob: Glob::default(), // empty glob — files come from filegroup
+        select: SelectSet::new(labels, platforms),
+    }
 }
 
 #[cfg(test)]
