@@ -69,6 +69,7 @@ SUPPORTED_T2_PLATFORM_TRIPLES = {
     "wasm32-wasip1": _support(std = True, host_tools = False),
     "wasm32-wasip1-threads": _support(std = True, host_tools = False),
     "wasm32-wasip2": _support(std = True, host_tools = False),
+    "wasm32v1-none": _support(std = True, host_tools = False),
     "x86_64-apple-ios": _support(std = True, host_tools = False),
     "x86_64-apple-ios-macabi": _support(std = True, host_tools = False),
     "x86_64-linux-android": _support(std = True, host_tools = False),
@@ -446,6 +447,11 @@ def triple_to_constraint_set(target_triple):
             "@platforms//os:emscripten",
         ]
     if target_triple == "wasm32-unknown-unknown":
+        return [
+            "@platforms//cpu:wasm32",
+            "@platforms//os:none",
+        ]
+    if target_triple == "wasm32v1-none":
         return [
             "@platforms//cpu:wasm32",
             "@platforms//os:none",
